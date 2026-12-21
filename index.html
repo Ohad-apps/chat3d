@@ -141,6 +141,7 @@ async function glbThumb(file) {
   return thumbRenderer.domElement.toDataURL("image/png");
 }
 async function thumb(m) {
+  if (m.image) return m.image;
   if (m.type === "glb") return glbThumb(m.file);
   const script = m.script;
   const eng = await getEngine();

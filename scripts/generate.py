@@ -5,6 +5,7 @@ Runs inside GitHub Actions. Reads ISSUE_TITLE / ISSUE_BODY / NVIDIA_API_KEY
 from the environment. Writes models/<slug>.json, updates models/registry.json,
 and prints the slug + title for the workflow to comment back on the issue.
 """
+import base64
 import json
 import os
 import re
@@ -43,14 +44,25 @@ Hard rules:
 - `+` is arithmetic only, never union. Union is `| add(part)` or
   `| add(part, at=[(x,y,z), ...])` for repeated copies.
 - move/rot/scale take positional arguments only: move(x,y,z), never move(z=1).
-- Parts must overlap or touch the combined solid (no floating disjoint pieces).
-- Keep it recognizable and clean: 5-25 lines. Prefer box/cyl/cone/sphere/torus
-  with bevel for softened edges. Add color(...) on the final part when a
-  natural color fits the request.
+- EVERY part must physically touch or overlap the part below/beside it.
+  Compute z positions so pieces stack with overlap, never float with a gap.
+  A roof sits ON the walls, a lamp head ON the stem, windows embedded IN
+  the wall surface. Double-check each move() z against the height of what
+  it rests on.
+- Include the object's defining features (a lighthouse: tapered tower,
+  gallery deck, lamp room with glass, conical roof, door, windows; a chair:
+  seat, backrest, four legs). A bare primitive is a failure.
+- Realistic proportions: compare part sizes to the whole before writing.
+- Use color: apply mat(name,color=(r,g,b)) or color(r,g,b) per part BEFORE
+  combining (e.g. white tower, red roof, dark rock), so the model is not
+  one flat beige solid. At least 2-3 distinct colors.
+- Ground/base when appropriate (rock, plinth, floor slab) at z=0.
+- Keep it recognizable and clean: 8-30 lines. Prefer box/cyl/cone/sphere/torus
+  with bevel for softened edges.
 - Mechanical/architectural geometry only; no organic sculpting."""
 
 
-def ask(messages):
+def ask(messages, timeout=120):
     payload = {
         "model": MODEL,
         "messages": messages,
@@ -66,7 +78,7 @@ def ask(messages):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read())
     text = data["choices"][0]["message"]["content"].strip()
     text = re.sub(r"^```[a-z]*\n|```$", "", text).strip()
@@ -97,6 +109,134 @@ def validate(script):
     finally:
         check.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
+
+
+def render_png(script):
+    """Render preview PNG bytes via forma-3d, or None on failure."""
+    check = ROOT / ".chat3d-render.mjs"
+    check.write_text(
+        "import { renderPng } from 'forma-3d';\n"
+        "import fs from 'fs';\n"
+        "const script = fs.readFileSync(process.argv[2], 'utf8');\n"
+        "const png = await renderPng(script);\n"
+        "fs.writeFileSync(process.argv[3], Buffer.from(png));\n"
+    )
+    tmp = ROOT / ".chat3d-model.fpipe"
+    out = ROOT / ".chat3d-preview.png"
+    tmp.write_text(script)
+    try:
+        proc = subprocess.run(
+            ["node", str(check), str(tmp), str(out)],
+            capture_output=True, text=True, timeout=60, cwd=ROOT,
+        )
+        if proc.returncode == 0 and out.exists():
+            return out.read_bytes()
+        print(f"render failed: {(proc.stderr or proc.stdout)[-300:]}", file=sys.stderr)
+        return None
+    except Exception as e:
+        print(f"render error: {e}", file=sys.stderr)
+        return None
+    finally:
+        check.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+        out.unlink(missing_ok=True)
+
+
+def critique(png_bytes, prompt, style):
+    """VL critic. Returns dict {score, defects, improvements} or None."""
+    b64 = base64.b64encode(png_bytes).decode()
+    text = (
+        f'The user asked for a 3D model of: "{prompt}"'
+        + (f', style: "{style}"' if style else "")
+        + ". This render is the current result. Judge strictly: does it read "
+        "instantly as that object? Any floating/disconnected parts or gaps? "
+        "Proportions realistic? Defining features present? Colors used well? "
+        'Reply ONLY JSON: {"score": <1-10>, "defects": ["..."], '
+        '"improvements": ["concrete Forma-Pipe-level fixes"]}'
+    )
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": text},
+        {"type": "image_url",
+         "image_url": {"url": f"data:image/png;base64,{b64}"}},
+    ]}]
+    for attempt in range(2):
+        try:
+            raw = ask(messages, timeout=120)
+            m = re.search(r"\{.*\}", raw, re.S)
+            data = json.loads(m.group(0)) if m else {}
+            score = float(data.get("score", 0))
+            return {"score": score,
+                    "defects": data.get("defects", []),
+                    "improvements": data.get("improvements", [])}
+        except Exception as e:
+            print(f"critic attempt {attempt + 1} failed: {e}", file=sys.stderr)
+    return None
+
+
+def improve(script, review, prompt, style):
+    defects = "\n".join(f"- {d}" for d in review["defects"]) or "- (none listed)"
+    fixes = "\n".join(f"- {d}" for d in review["improvements"]) or "- (none listed)"
+    messages = [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content":
+            f'Object: {prompt}\nStyle: {style or "clean, minimal"}\n\n'
+            f"Current script:\n{script}\n\n"
+            f"A visual review scored it {review['score']}/10. Defects:\n{defects}\n"
+            f"Suggested improvements:\n{fixes}\n\n"
+            "Rewrite the FULL script fixing every defect: all parts must touch/"
+            "overlap (no floating pieces, check z stacking), add the missing "
+            "defining details, use 2-3 colors via mat()/color() per part. "
+            "Output ONLY the improved script."},
+    ]
+    return ask(messages)
+
+
+def review_loop(script, prompt, style):
+    """3 rounds: render -> critique -> improve. Returns (script, scores)."""
+    scores = []
+    for rnd in range(1, 4):
+        png = render_png(script)
+        if png is None:
+            print(f"review {rnd}: render unavailable, skipping", file=sys.stderr)
+            break
+        review = critique(png, prompt, style)
+        if review is None:
+            print(f"review {rnd}: critic unavailable (503?), skipping round",
+                  file=sys.stderr)
+            scores.append(None)
+            continue
+        scores.append(review["score"])
+        print(f"review {rnd}: score {review['score']}/10 "
+              f"defects={review['defects']}", file=sys.stderr)
+        if review["score"] >= 9:
+            print(f"review {rnd}: score >= 9, stopping early", file=sys.stderr)
+            break
+        try:
+            candidate = improve(script, review, prompt, style)
+        except Exception as e:
+            print(f"review {rnd}: improve call failed: {e}", file=sys.stderr)
+            break
+        ok, err = validate(candidate)
+        if not ok:
+            try:
+                candidate = ask([
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content":
+                        f"That script failed validation:\n{err}\n"
+                        f"Script:\n{candidate}\n"
+                        "Fix it and output ONLY the corrected full script."},
+                ])
+                ok, err = validate(candidate)
+            except Exception as e:
+                print(f"review {rnd}: repair failed: {e}", file=sys.stderr)
+                ok = False
+        if ok:
+            script = candidate
+            print(f"review {rnd}: improved script accepted", file=sys.stderr)
+        else:
+            print(f"review {rnd}: improved script invalid, keeping previous",
+                  file=sys.stderr)
+    return script, scores
 
 
 def slugify(text, fallback):
@@ -138,6 +278,9 @@ def main():
             print(f"validation failed after repair: {err}", file=sys.stderr)
             return 1
 
+    script, scores = review_loop(script, prompt, style)
+    print(f"review scores: {scores}", file=sys.stderr)
+
     registry_path = ROOT / "models" / "registry.json"
     registry = json.loads(registry_path.read_text()) if registry_path.exists() else []
     base = slugify(prompt, f"model-{len(registry) + 1}")
@@ -151,6 +294,7 @@ def main():
         "prompt": prompt,
         "style": style,
         "script": script,
+        "reviews": scores,
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     (ROOT / "models" / f"{slug}.json").write_text(

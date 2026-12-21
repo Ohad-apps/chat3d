@@ -1,5 +1,18 @@
 [
   {
+    "slug": "model-6",
+    "title": "מגדלור קטן על סלע",
+    "prompt": "מגדלור קטן על סלע",
+    "style": "",
+    "script": "rock = box(1.6,1.6,0.6,at=[0,0,0.3]) | mat(\"rock\",color=(0.4,0.35,0.3))\ntower = cone(0.55,0.35,2.6,at=[0,0,1.6]) | mat(\"tower\",color=(0.95,0.95,0.95))\ndoor_box = box(0.22,0.14,0.55,at=[0.45,0,1.875])\nwin_box = box(0.18,0.1,0.22,at=[-0.45,0,2.3])\ntower = tower | cut(door_box) | cut(win_box)\ndeck = cyl(0.75,0.12,at=[0,0,2.9]) | mat(\"deck\",color=(0.3,0.3,0.35))\nrail = torus(0.78,0.02,segs=32,at=[0,0,2.96]) | mat(\"rail\",color=(0.2,0.2,0.25))\nlantern = cyl(0.62,0.5,at=[0,0,3.25]) | mat(\"lantern\",color=(0.85,0.85,0.9))\nglass = cyl(0.42,0.48,at=[0,0,3.25]) | mat(\"glass\",color=(0.8,0.9,1),transmission=0.9,alpha=0.6)\nroof = cone(0.68,0,0.35,at=[0,0,3.55]) | mat(\"roof\",color=(0.75,0.1,0.1))\nresult = rock | add(tower) | add(deck) | add(rail) | add(lantern) | add(glass) | add(roof)",
+    "reviews": [
+      5.0,
+      7.0,
+      7.0
+    ],
+    "created_at": "2026-12-21T20:17:54Z"
+  },
+  {
     "slug": "model-5",
     "title": "מגדלור קטן על סלע",
     "prompt": "מגדלור קטן על סלע",

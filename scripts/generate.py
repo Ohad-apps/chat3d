@@ -102,8 +102,8 @@ def trellis_once(prompt):
     body = {
         "mode": "text",
         "prompt": prompt,
-        "ss_sampling_steps": 10,
-        "slat_sampling_steps": 10,
+        "ss_sampling_steps": 15,
+        "slat_sampling_steps": 15,
         "output_format": "glb",
     }
     req = urllib.request.Request(
@@ -111,13 +111,13 @@ def trellis_once(prompt):
         headers={"Authorization": f"Bearer {KEY}",
                  "Content-Type": "application/json",
                  "Accept": "application/json",
-                 "NVCF-POLL-SECONDS": "30"})
+                 "NVCF-POLL-SECONDS": "5"})
     try:
         with urllib.request.urlopen(req, timeout=90) as resp:
             status, headers, data = resp.status, resp.headers, resp.read()
     except urllib.error.HTTPError as e:
         data = e.read()
-        log(f"TRELLIS submit HTTP {e.code}: {data[:500]!r}")
+        log(f"TRELLIS submit HTTP {e.code} nvcf-status={e.headers.get(chr(110)+'vcf-status')} reqid={e.headers.get('NVCF-REQID')}: {data[:500]!r}")
         raise
     log(f"TRELLIS submit HTTP {status}, {len(data)} bytes")
     if status == 200:
@@ -140,7 +140,8 @@ def trellis_once(prompt):
         poll = urllib.request.Request(
             f"{NVCF_STATUS}/{req_id}",
             headers={"Authorization": f"Bearer {KEY}",
-                     "Accept": "application/json"})
+                     "Accept": "application/json",
+                     "NVCF-POLL-SECONDS": "10"})
         try:
             with urllib.request.urlopen(poll, timeout=90) as resp:
                 pstatus, pheaders, pdata = resp.status, resp.headers, resp.read()

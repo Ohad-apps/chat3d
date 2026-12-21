@@ -1,0 +1,50 @@
+name: Generate model
+on:
+  issues:
+    types: [opened]
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: chat3d-generate
+  cancel-in-progress: false
+jobs:
+  generate:
+    if: startsWith(github.event.issue.title, '[chat3d]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Forma
+        run: npm install --no-save forma-3d@0.4.6
+      - name: Generate and validate model
+        id: gen
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          slug=$(python3 scripts/generate.py)
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+      - name: Commit model
+        run: |
+          git config user.name "chat3d-bot"
+          git config user.email "chat3d-bot@users.noreply.github.com"
+          git add models/
+          git commit -m "Add model ${{ steps.gen.outputs.slug }}"
+          git push
+      - name: Comment and close issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue comment "${{ github.event.issue.number }}" --body "המודל מוכן 🎉 https://ohad-apps.github.io/chat3d/#${{ steps.gen.outputs.slug }}"
+          gh issue close "${{ github.event.issue.number }}"
+      - name: Report failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue comment "${{ github.event.issue.number }}" --body "היצירה נכשלה. בדקו שהסיקרט NVIDIA_API_KEY זמין לריפו, או נסו תיאור אחר. לוג: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

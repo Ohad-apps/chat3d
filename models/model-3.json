@@ -1,8 +1,0 @@
-{
-  "slug": "model-3",
-  "title": "מגדלור קטן על סלע",
-  "prompt": "מגדלור קטן על סלע",
-  "style": "",
-  "script": "rock = box(2.2,1.8,0.5,at=[0,0,0.25]) | shell(0.15,open_top=false)\ntower = cyl(0.25,2.0,at=[0,0,0.75]) | bevel(top_rim,0.08,8)\nlantern = box(0.5,0.5,0.6,at=[0,0,2.9]) | inset(top,0.05,depth=0.1) | bevel(top_rim,0.04,6)\nlight = cyl(0.12,0.1,at=[0,0,3.25])\nresult = rock | add(tower) | add(lantern) | add(light) | color(0.8,0.75,0.6)",
-  "created_at": "2026-12-21T19:47:51Z"
-}

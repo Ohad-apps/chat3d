@@ -102,8 +102,8 @@ def trellis_once(prompt):
     body = {
         "mode": "text",
         "prompt": prompt,
-        "ss_sampling_steps": 15,
-        "slat_sampling_steps": 15,
+        "ss_sampling_steps": 10,
+        "slat_sampling_steps": 10,
         "output_format": "glb",
     }
     req = urllib.request.Request(
@@ -160,12 +160,18 @@ def trellis_once(prompt):
 
 
 def generate_glb(prompt):
-    try:
-        return trellis_once(prompt)
-    except Exception as e:
-        log(f"TRELLIS attempt 1 failed: {e}; retrying in 20s")
-        time.sleep(20)
-        return trellis_once(prompt)
+    # NVCF gateway 504s on cold/degraded workers; spaced retries land on a
+    # warmed node (documented behavior of the hosted TRELLIS preview).
+    last = None
+    for attempt in range(1, 5):
+        try:
+            return trellis_once(prompt)
+        except Exception as e:
+            last = e
+            log(f"TRELLIS attempt {attempt} failed: {e}")
+            if attempt < 4:
+                time.sleep(15 * attempt)
+    raise last
 
 
 def slugify(text, fallback):

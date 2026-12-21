@@ -204,8 +204,10 @@ def trellis_glb(image_bytes):
         "ss_sampling_steps": 25,
         "seed": 0,
     }
+    # NVCF TRELLIS workers 504-error while degraded/cold; spaced retries
+    # give a warmed node a chance to pick the request up.
     last = None
-    for attempt in (1, 2):
+    for attempt in (1, 2, 3, 4):
         try:
             data = nvcf_call("TRELLIS", TRELLIS_API, body, timeout=300)
             glb = extract_artifact("TRELLIS", data)
@@ -215,8 +217,8 @@ def trellis_glb(image_bytes):
         except Exception as e:
             last = e
             log(f"TRELLIS attempt {attempt} failed: {e}")
-            if attempt == 1:
-                time.sleep(15)
+            if attempt < 4:
+                time.sleep(20 * attempt)
     raise last
 
 

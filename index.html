@@ -49,7 +49,7 @@ a{color:var(--accent)}
 </head>
 <body>
 <header>
-  <div><h1>chat<span>3d</span></h1><div class="sub">מתארים חפץ · נומטרון כותב Forma-Pipe · המודל נוצר בדפדפן</div></div>
+  <div><h1>chat<span>3d</span></h1><div class="sub">מתארים חפץ · TRELLIS בונה מודל תלת־ממד</div></div>
   <button id="addBtn">+ מודל חדש</button>
 </header>
 <main>
@@ -63,10 +63,10 @@ a{color:var(--accent)}
       <button data-fmt="obj">הורדת OBJ</button>
       <button data-fmt="stl">הורדת STL</button>
     </div>
-    <details><summary style="cursor:pointer;color:var(--muted)">קוד Forma-Pipe</summary><pre id="vScript"></pre></details>
+    <details id="scriptBox"><summary style="cursor:pointer;color:var(--muted)">קוד Forma-Pipe</summary><pre id="vScript"></pre></details>
   </section>
 </main>
-<footer>נבנה עם <a href="https://github.com/wrong-nebula/forma">Forma</a> ו־three.js · היצירה רצה ב־GitHub Actions עם סיקרט של הארגון</footer>
+<footer>נבנה עם Microsoft TRELLIS על NVIDIA NIM ו־three.js · היצירה רצה ב־GitHub Actions עם סיקרט של הארגון</footer>
 
 <dialog id="createDlg">
   <h2>מודל חדש</h2>
@@ -118,7 +118,31 @@ async function exportBytes(script, fmt) {
   try { session.eval(script); return session.exportBytes(fmt); }
   finally { session.free(); }
 }
-async function thumb(script) {
+let thumbRenderer = null;
+async function glbThumb(file) {
+  const THREE = await import("three");
+  const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+  if (!thumbRenderer) {
+    thumbRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    thumbRenderer.setSize(480, 360);
+  }
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.2));
+  const key = new THREE.DirectionalLight(0xffffff, 2.4); key.position.set(3, 5, 4); scene.add(key);
+  const gltf = await new GLTFLoader().loadAsync(file);
+  const obj = gltf.scene;
+  const box = new THREE.Box3().setFromObject(obj);
+  const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const r = Math.max(size.x, size.y, size.z) || 1;
+  obj.position.sub(center); scene.add(obj);
+  const camera = new THREE.PerspectiveCamera(40, 480 / 360, 0.01, 100);
+  camera.position.set(r * 1.5, r * 0.85, r * 1.8); camera.lookAt(0, 0, 0);
+  thumbRenderer.render(scene, camera);
+  return thumbRenderer.domElement.toDataURL("image/png");
+}
+async function thumb(m) {
+  if (m.type === "glb") return glbThumb(m.file);
+  const script = m.script;
   const eng = await getEngine();
   const session = eng.createSession();
   try {
@@ -142,7 +166,7 @@ async function loadGallery() {
     card.querySelector(".prompt").textContent = m.prompt;
     card.onclick = () => { location.hash = m.slug; };
     grid.appendChild(card);
-    thumb(m.script).then(url => {
+    thumb(m).then(url => {
       const img = document.createElement("img"); img.src = url; img.alt = m.title;
       card.querySelector(".thumb").replaceChildren(img);
     }).catch(() => { card.querySelector(".thumb").textContent = "🧊"; });
@@ -155,7 +179,10 @@ async function openModel(m) {
   $("#gallery").style.display = "none"; $("#viewer").style.display = "block";
   $("#vTitle").textContent = m.title;
   $("#vPrompt").textContent = m.prompt + (m.style ? ` · ${m.style}` : "");
-  $("#vScript").textContent = m.script;
+  $("#vScript").textContent = m.script || m.trellis_prompt || "";
+  $("#scriptBox").style.display = m.type === "glb" ? "none" : "";
+  document.querySelectorAll(".dl button").forEach(b =>
+    b.style.display = (m.type === "glb" && b.dataset.fmt !== "glb") ? "none" : "");
   const THREE = await import("three");
   const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
   const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
@@ -169,10 +196,15 @@ async function openModel(m) {
   scene.add(new THREE.HemisphereLight(0xffffff, 0x334, 1.1));
   const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(3, 5, 4); scene.add(key);
   const rim = new THREE.DirectionalLight(0xff8a66, 0.9); rim.position.set(-4, 2, -3); scene.add(rim);
-  const glb = await exportBytes(m.script, "glb");
-  const gltf = await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), "");
+  let gltf;
+  if (m.type === "glb") {
+    gltf = await new GLTFLoader().loadAsync(m.file);
+  } else {
+    const glb = await exportBytes(m.script, "glb");
+    gltf = await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), "");
+  }
   const obj = gltf.scene;
-  obj.traverse(o => { if (o.isMesh && (!o.material || o.material.color?.getHex() === 0xffffff))
+  if (m.type !== "glb") obj.traverse(o => { if (o.isMesh && (!o.material || o.material.color?.getHex() === 0xffffff))
     o.material = new THREE.MeshStandardMaterial({ color: 0xd8dde6, roughness: 0.45, metalness: 0.1 }); });
   const box = new THREE.Box3().setFromObject(obj);
   const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
@@ -203,6 +235,11 @@ document.querySelectorAll(".dl button").forEach(b => b.onclick = async () => {
   if (!current) return;
   b.disabled = true;
   try {
+    if (current.type === "glb") {
+      const a = document.createElement("a");
+      a.href = current.file; a.download = `${current.slug}.glb`; a.click();
+      return;
+    }
     const bytes = await exportBytes(current.script, b.dataset.fmt);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([bytes]));

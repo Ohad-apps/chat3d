@@ -167,9 +167,9 @@ def flux_image(prompt):
     last = None
     for model in FLUX_MODELS:
         if "klein" in model:
-            # klein rejects steps>4, cfg>1 and a mode field.
+            # klein rejects steps>4, cfg>1, mode and seed fields.
             body = {"prompt": image_prompt, "cfg_scale": 1,
-                    "width": 1024, "height": 1024, "seed": 0, "steps": 4}
+                    "width": 1024, "height": 1024, "steps": 4}
         else:
             body = {"prompt": image_prompt, "mode": "base", "cfg_scale": 3.5,
                     "width": 1024, "height": 1024, "seed": 0, "steps": 30}

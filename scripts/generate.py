@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""chat3d generation: issue -> Nemotron English prompt -> NVIDIA FLUX
-reference image -> NVIDIA TRELLIS (image mode) GLB.
+"""chat3d generation: issue -> Kimi writes a Forma-Pipe script ->
+3 visual review rounds (render PNG -> Kimi critic -> Kimi improves) ->
+best script saved to the gallery.
 
 Runs inside GitHub Actions. Reads ISSUE_TITLE / ISSUE_BODY / NVIDIA_API_KEY
-from the environment. Writes models/<slug>.glb + models/<slug>.jpg +
-models/<slug>.json, updates models/registry.json, prints the slug.
+from the environment. Writes models/<slug>.json, updates
+models/registry.json, prints the slug.
 
-TRELLIS hosted preview is image-mode only (official NVIDIA shell example
-sends {"image": <base64>, ...}); text mode 504s. FLUX supplies the image.
-TRELLIS only - no Forma fallback (Ohad, 2026-12-21).
+Writer + critic: moonshotai/kimi-k3.1-pro on NVIDIA NIM (vision-language,
+same org secret). TRELLIS is 504-down on NVIDIA, so generation is
+Forma-Pipe scripts again, but Kimi can actually see the renders
+(Nemotron VL critic was 503-blind). Ohad, 2026-12-21.
 """
 import base64
+import io
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -24,207 +29,253 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KEY = os.environ.get("NVIDIA_API_KEY", "")
 CHAT_API = "https://integrate.api.nvidia.com/v1/chat/completions"
-CHAT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
-GENAI = "https://ai.api.nvidia.com/v1/genai"
-TRELLIS_API = f"{GENAI}/microsoft/trellis"
-# flux.1-dev/schnell hosted endpoints reached end-of-life 2026-12-06 (410).
-FLUX_MODELS = ["black-forest-labs/flux.2-klein-4b", "qwen/qwen-image"]
-NVCF_STATUS = "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status"
+MODEL = "moonshotai/kimi-k3.1-pro"
+FORMA_BIN = ROOT / "node_modules" / ".bin" / "forma-3d"
+
+EXAMPLES = """Example 1 (wooden chair):
+seat = box(0.45,0.45,0.04) | move(0,0,0.45)
+back = box(0.45,0.04,0.5) | move(0,-0.205,0.72)
+leg = box(0.04,0.04,0.45)
+result = seat | add(back) | add(leg, at=[(-0.19,-0.19,0.225),(0.19,-0.19,0.225),(-0.19,0.19,0.225),(0.19,0.19,0.225)])
+
+Example 2 (table lamp with materials):
+base = cyl(0.14,0.03,at=[0,0,0.015]) | mat("base",color=(0.25,0.25,0.3),metallic=0.6,roughness=0.35)
+stem = cyl(0.015,0.45,at=[0,0,0.255]) | mat("stem",color=(0.25,0.25,0.3),metallic=0.6,roughness=0.35)
+shade = cone(0.16,0.09,0.2,at=[0,0,0.58]) | mat("shade",color=(0.95,0.85,0.6),roughness=0.8)
+bulb = sphere(0.035,at=[0,0,0.52]) | mat("bulb",color=(1,0.9,0.6),emissive=(1,0.85,0.5))
+result = base | add(stem) | add(shade) | add(bulb)"""
+
+RULES = """Rules (violating these makes an ugly/broken model):
+- Output ONLY the Forma-Pipe script. No prose, no markdown fences.
+- Z is up, units are meters, ground is z=0. The object rests on z=0
+  (or on its base/rock, which rests on z=0).
+- at=[x,y,z] is the CENTER of the part. Stacking: a part of height h
+  resting on a surface at height H needs center z = H + h/2 - overlap.
+  Use overlap 0.02-0.05 so parts physically intersect, never just touch.
+- EVERY part must overlap/touch the part below or beside it. No floating
+  pieces, no gaps. Check each part's z-range against its support.
+- The LAST line must be: result = partA | add(partB) | add(partC) ...
+  unioning every visible part. Only the last assigned part is rendered.
+- Cutter parts for cut() must not be added to result.
+- Include the object's defining features (a lighthouse: tapered tower,
+  door, windows, gallery deck with railing, glass lantern room, conical
+  roof; a chair: seat, back, 4 legs...). Aim for 6-14 parts.
+- Give every part a mat(...) with a realistic color. Use emissive for
+  lights/glass glow, transmission+alpha for glass, metallic for metal.
+- Realistic proportions relative to the whole. Total height roughly
+  0.3-4 m. Center the object at x=0,y=0.
+- Prefer revolve/loft/extrude2d/tube for non-boxy shapes (rocks, vases,
+  handles) instead of plain boxes."""
 
 
 def log(*a):
     print(*a, file=sys.stderr, flush=True)
 
 
-def english_prompt(prompt, style):
-    """Nemotron writes a short English object description for FLUX."""
+def kimi(messages, label):
+    """One Kimi chat call (non-streaming), retry once on 429/5xx."""
     payload = {
-        "model": CHAT_MODEL,
-        "messages": [
-            {"role": "system", "content":
-             "You write prompts for an image model that will feed image-to-3D. "
-             "Output ONLY one short English description of a single object, "
-             "max 25 words, concrete materials/colors/shapes. No scene, no "
-             "background, no people, no text. Example: 'small white "
-             "lighthouse with red conical roof and windows, standing on a "
-             "grey rock'."},
-            {"role": "user", "content":
-             f"Object: {prompt}\nStyle: {style or 'clean, minimal'}"},
-        ],
-        "temperature": 0.3,
-        "max_tokens": 80,
-        "chat_template_kwargs": {"enable_thinking": False},
+        "model": MODEL,
+        "messages": messages,
+        "max_tokens": 16384,
+        "seed": 0,
+        "stream": False,
+        "reasoning_effort": "low",
     }
-    req = urllib.request.Request(
-        CHAT_API, data=json.dumps(payload).encode(),
-        headers={"Authorization": f"Bearer {KEY}",
-                 "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read())
-        text = data["choices"][0]["message"]["content"].strip()
-        text = text.strip('"').splitlines()[0].strip()
-        if text:
-            return text[:200]
-    except Exception as e:
-        log(f"nemotron prompt failed ({e}), using raw prompt")
-    return prompt[:200]
-
-
-def nvcf_call(name, url, body, timeout=180):
-    """POST to an NVCF genai endpoint, poll on 202. Returns body bytes."""
-    req = urllib.request.Request(
-        url, data=json.dumps(body).encode(), method="POST",
-        headers={"Authorization": f"Bearer {KEY}",
-                 "Content-Type": "application/json",
-                 "Accept": "application/json",
-                 "NVCF-POLL-SECONDS": "30"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            status, headers, data = resp.status, resp.headers, resp.read()
-    except urllib.error.HTTPError as e:
-        data = e.read()
-        log(f"{name} submit HTTP {e.code} nvcf-status="
-            f"{e.headers.get('nvcf-status')}: {data[:300]!r}")
-        raise
-    log(f"{name} submit HTTP {status}, {len(data)} bytes")
-    if status == 200:
-        return data
-    req_id = headers.get("NVCF-REQID") or headers.get("nvcf-reqid")
-    if not req_id:
-        try:
-            parsed = json.loads(data)
-            req_id = parsed.get("reqId") or parsed.get("id")
-        except Exception:
-            pass
-    if not req_id:
-        raise RuntimeError(f"{name} {status} without NVCF-REQID: {data[:300]!r}")
-    log(f"{name} polling NVCF request {req_id}")
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        time.sleep(5)
-        poll = urllib.request.Request(
-            f"{NVCF_STATUS}/{req_id}",
+    last = None
+    for attempt in (1, 2):
+        req = urllib.request.Request(
+            CHAT_API, data=json.dumps(payload).encode(), method="POST",
             headers={"Authorization": f"Bearer {KEY}",
-                     "Accept": "application/json",
-                     "NVCF-POLL-SECONDS": "30"})
+                     "Content-Type": "application/json",
+                     "Accept": "application/json"})
+        t0 = time.time()
         try:
-            with urllib.request.urlopen(poll, timeout=120) as resp:
-                pstatus, pdata = resp.status, resp.read()
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                data = json.loads(resp.read())
+            usage = data.get("usage") or {}
+            log(f"kimi[{label}] ok in {time.time() - t0:.1f}s "
+                f"tokens prompt={usage.get('prompt_tokens')} "
+                f"completion={usage.get('completion_tokens')}")
+            content = data["choices"][0]["message"]["content"]
+            if isinstance(content, list):
+                content = "".join(p.get("text", "") for p in content
+                                  if isinstance(p, dict))
+            return content
         except urllib.error.HTTPError as e:
-            if e.code == 202:
-                continue
-            log(f"{name} poll HTTP {e.code} nvcf-status="
-                f"{e.headers.get('nvcf-status')}: {e.read()[:300]!r}")
-            raise
-        log(f"{name} poll HTTP {pstatus}, {len(pdata)} bytes")
-        if pstatus == 202:
-            continue
-        return pdata
-    raise TimeoutError(f"{name} polling exceeded {timeout}s")
+            body = e.read()[:400]
+            log(f"kimi[{label}] HTTP {e.code}: {body!r}")
+            last = e
+            if e.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                raise
+            time.sleep(15)
+        except Exception as e:
+            log(f"kimi[{label}] failed: {e}")
+            last = e
+            if attempt == 2:
+                raise
+            time.sleep(15)
+    raise last
 
 
-def extract_artifact(name, body):
-    """Normalize genai response shapes to artifact bytes, or None."""
-    if body[:4] == b"glTF" or body[:3] == b"\xff\xd8\xff" or body[:4] == b"\x89PNG":
-        return body
+def forma_spec():
     try:
-        data = json.loads(body)
-    except Exception:
-        log(f"{name}: non-JSON body, first bytes {body[:60]!r}")
-        return None
-    log(f"{name} response keys={list(data)[:10]}")
-    artifacts = data.get("artifacts") or data.get("output") or []
-    if isinstance(artifacts, dict):
-        artifacts = [artifacts[k] for k in sorted(artifacts)]
-    if not artifacts:
-        log(f"{name}: no artifacts, body[:300]={body[:300]!r}")
-        return None
-    art = artifacts[0]
-    if isinstance(art, str):
-        if art.startswith("http"):
-            with urllib.request.urlopen(art, timeout=120) as resp:
-                return resp.read()
-        return base64.b64decode(art)
-    if isinstance(art, dict):
-        log(f"{name} artifact keys={list(art)[:10]}")
-        for field in ("base64", "data"):
-            if art.get(field):
-                return base64.b64decode(art[field])
-        if art.get("url"):
-            with urllib.request.urlopen(art["url"], timeout=120) as resp:
-                return resp.read()
+        out = subprocess.run([str(FORMA_BIN), "spec"], capture_output=True,
+                             text=True, timeout=30)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except Exception as e:
+        log(f"forma spec failed: {e}")
+    return ("Forma-Pipe (Z-up): name = expr | op. Prims box(sx,sy,sz) "
+            "cyl(r,h) cone(r0,r1,h) sphere(r) torus(R,r) pipe(ro,ri,h) "
+            "revolve([(r,z),...]) extrude2d([(x,y),...],z0,z1) "
+            "tube([(x,y,z),...],r=). Kwargs at=[x,y,z] z0=Z rot=(rx,ry,rz). "
+            "Ops add(b) cut(b) bevel(edges,w) shell(t) move(x,y,z) "
+            "mat(name,color=(r,g,b),metallic=,roughness=,alpha=,"
+            "emissive=(r,g,b),transmission=). Last assigned part exports.")
+
+
+def writer_system(spec):
+    return ("You are an expert 3D modeler writing Forma-Pipe scripts.\n\n"
+            f"Language reference:\n{spec}\n\n{RULES}\n\n{EXAMPLES}")
+
+
+def extract_script(text):
+    text = text.strip()
+    fence = re.search(r"```(?:\w+)?\n(.*?)```", text, re.S)
+    if fence:
+        text = fence.group(1).strip()
+    # Drop any prose lines that cannot be Forma-Pipe.
+    lines = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or re.match(r"^[\w.]+\s*=", s) \
+                or s.startswith("|") or re.match(r"^[\w.]+\(", s):
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def forma_eval(script, render=False):
+    """Validate script; optionally render iso PNG of the final part.
+
+    Returns (ok, error, facts_dict, png_bytes_or_None).
+    """
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "model.forma"
+        src.write_text(script)
+        cmd = [str(FORMA_BIN), "eval", "--json"]
+        png_path = Path(td) / "preview.png"
+        if render:
+            cmd += ["--render", str(png_path), "--view", "iso",
+                    "--size", "640"]
+        cmd.append(str(src))
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True,
+                                 timeout=120)
+        except Exception as e:
+            return False, f"forma CLI failed: {e}", {}, None
+        try:
+            data = json.loads(out.stdout.strip().splitlines()[-1])
+        except Exception:
+            return False, (f"forma exit {out.returncode}: "
+                           f"{(out.stdout + out.stderr)[:400]}"), {}, None
+        if not data.get("ok"):
+            return False, data.get("error", "unknown forma error"), {}, None
+        parts = data.get("parts") or {}
+        names = re.findall(r"^(\w+)\s*=", script, re.M)
+        final = parts.get(names[-1]) if names else None
+        facts = {}
+        if final:
+            facts = {
+                "components": final.get("components"),
+                "size": [round(v, 3) for v in final.get("size", [])],
+                "bbox_min_z": round(final["bbox_min"][2], 3)
+                if final.get("bbox_min") else None,
+                "watertight": final.get("watertight"),
+            }
+        png = png_path.read_bytes() if render and png_path.exists() else None
+        return True, "", facts, png
+
+
+def ensure_valid(script, spec, label):
+    """Validate; repair with Kimi up to 2 rounds. Returns script or None."""
+    for attempt in range(3):
+        ok, err, facts, _ = forma_eval(script)
+        if ok:
+            log(f"valid[{label}] facts={facts}")
+            return script
+        log(f"invalid[{label}] attempt {attempt}: {err}")
+        if attempt == 2:
+            return None
+        fixed = kimi([
+            {"role": "system", "content": writer_system(spec)},
+            {"role": "user", "content":
+             f"This Forma-Pipe script failed validation:\n\n{script}\n\n"
+             f"Error: {err}\n\nReturn the full corrected script only."},
+        ], f"repair-{label}-{attempt}")
+        script = extract_script(fixed)
     return None
 
 
-def flux_image(prompt):
-    """Reference image via NVIDIA FLUX. Tries dev, falls back to schnell."""
-    image_prompt = (
-        f"{prompt}, single object centered on a plain white background, "
-        "full object visible, product photo, studio lighting, "
-        "no text, no people, no shadow on background")
-    log(f"flux prompt: {image_prompt}")
-    last = None
-    for model in FLUX_MODELS:
-        if "klein" in model:
-            # klein rejects steps>4, cfg>1, mode and seed fields.
-            body = {"prompt": image_prompt, "cfg_scale": 1,
-                    "width": 1024, "height": 1024, "steps": 4}
-        else:
-            body = {"prompt": image_prompt, "mode": "base", "cfg_scale": 3.5,
-                    "width": 1024, "height": 1024, "seed": 0, "steps": 30}
-        for attempt in (1, 2):
-            try:
-                data = nvcf_call(f"FLUX[{model}]", f"{GENAI}/{model}", body)
-                img = extract_artifact("FLUX", data)
-                if img and len(img) > 5_000:
-                    log(f"FLUX image {len(img)} bytes via {model}")
-                    return img
-                raise RuntimeError("FLUX returned no usable image")
-            except urllib.error.HTTPError as e:
-                last = e
-                if e.code in (400, 404, 410, 422):
-                    break  # wrong model/body shape; try next variant
-                log(f"FLUX attempt {attempt} failed: {e}")
-                time.sleep(10)
-            except Exception as e:
-                last = e
-                log(f"FLUX attempt {attempt} failed: {e}")
-                time.sleep(10)
-    raise last
-
-
-def trellis_glb(image_bytes):
-    """TRELLIS image mode, per NVIDIA's official shell example."""
-    body = {
-        "image": base64.b64encode(image_bytes).decode(),
-        "slat_cfg_scale": 3,
-        "ss_cfg_scale": 7.5,
-        "slat_sampling_steps": 25,
-        "ss_sampling_steps": 25,
-        "seed": 0,
-    }
-    # NVCF TRELLIS workers 504-error while degraded/cold; spaced retries
-    # give a warmed node a chance to pick the request up.
-    last = None
-    for attempt in (1, 2, 3, 4):
+def critic(prompt, style, script, facts, png):
+    """Kimi looks at the render. Returns (score, defects, improvements,
+    saw_image). Falls back to geometry-only critique if image rejected."""
+    ask = (
+        f"The user asked for: {prompt}"
+        + (f" (style: {style})" if style else "")
+        + ".\nThis is a render of a 3D model built for that request. "
+        "Judge it harshly like a product designer: does it clearly read as "
+        "the requested object? Floating/disconnected parts? Wrong "
+        "proportions? Missing defining features? Ugly colors or plain "
+        "boxes where a shaped form belongs? Sunk into or hovering above "
+        "its base?\n"
+        f"Geometry facts: {json.dumps(facts)} "
+        "(components>1 means disconnected floating shells - a serious "
+        "defect).\n"
+        "Reply with ONLY JSON: {\"score\": <1-10>, \"defects\": "
+        "[\"...\"], \"improvements\": [\"concrete fix instructions with "
+        "numbers where possible\"]}")
+    attempts = []
+    if png:
+        attempts.append(("png", "image/png", png))
         try:
-            data = nvcf_call("TRELLIS", TRELLIS_API, body, timeout=300)
-            glb = extract_artifact("TRELLIS", data)
-            if glb:
-                return glb
-            raise RuntimeError("TRELLIS returned no GLB artifact")
+            from PIL import Image
+            buf = io.BytesIO()
+            Image.open(io.BytesIO(png)).convert("RGB").save(
+                buf, "JPEG", quality=85)
+            attempts.append(("jpeg", "image/jpeg", buf.getvalue()))
         except Exception as e:
-            last = e
-            log(f"TRELLIS attempt {attempt} failed: {e}")
-            if attempt < 4:
-                time.sleep(20 * attempt)
-    raise last
+            log(f"jpeg conversion unavailable: {e}")
+    for kind, mime, blob in attempts:
+        uri = f"data:{mime};base64," + base64.b64encode(blob).decode()
+        try:
+            text = kimi([{"role": "user", "content": [
+                {"type": "text", "text": ask},
+                {"type": "image_url", "image_url": {"url": uri}},
+            ]}], f"critic-{kind}")
+            return (*parse_critique(text), True)
+        except Exception as e:
+            log(f"critic image ({kind}) failed: {e}")
+    log("critic falling back to geometry-only (no image)")
+    text = kimi([{"role": "user", "content":
+                  ask + f"\n\nThe Forma-Pipe script:\n{script}"}],
+                "critic-text")
+    return (*parse_critique(text), False)
 
 
-def slugify(text, fallback):
-    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return slug[:48] or fallback
+def parse_critique(text):
+    m = re.search(r"\{.*\}", text, re.S)
+    if m:
+        try:
+            data = json.loads(m.group(0))
+            score = float(data.get("score", 5))
+            return (max(1.0, min(10.0, score)),
+                    [str(d) for d in data.get("defects", [])],
+                    [str(i) for i in data.get("improvements", [])])
+        except Exception:
+            pass
+    log(f"critic reply unparseable: {text[:300]!r}")
+    return 5.0, ["critic reply unparseable"], []
 
 
 def main():
@@ -240,54 +291,91 @@ def main():
         for prefix in ("style:", "סגנון:"):
             if line.startswith(prefix):
                 style = line.removeprefix(prefix).strip()
-    if not prompt:
-        log("empty prompt")
+    if not prompt or not KEY:
+        log("empty prompt or NVIDIA_API_KEY missing")
         return 1
-    if not KEY:
-        log("NVIDIA_API_KEY missing")
+    if not FORMA_BIN.exists():
+        log(f"forma-3d not installed at {FORMA_BIN}")
         return 1
 
     t0 = time.time()
-    eng = english_prompt(prompt, style)
-    log(f"english prompt ({time.time() - t0:.1f}s): {eng}")
+    spec = forma_spec()
+    system = writer_system(spec)
 
-    t1 = time.time()
-    image = flux_image(eng)
-    log(f"FLUX done in {time.time() - t1:.1f}s, image {len(image)} bytes")
-
-    t2 = time.time()
-    glb = trellis_glb(image)
-    log(f"TRELLIS done in {time.time() - t2:.1f}s, GLB {len(glb)} bytes")
-    if glb[:4] != b"glTF" or len(glb) <= 10_000:
-        log(f"invalid GLB: magic={glb[:4]!r} size={len(glb)}")
+    text = kimi([
+        {"role": "system", "content": system},
+        {"role": "user", "content":
+         f"Model this object: {prompt}"
+         + (f"\nStyle: {style}" if style else "")},
+    ], "write")
+    script = ensure_valid(extract_script(text), spec, "initial")
+    if not script:
+        log("initial script never validated")
         return 1
 
+    # build -> check -> improve, 3 rounds (Ohad), then a final check so
+    # the last version is scored too; keep the best-scoring script.
+    scores, best_score, best_script = [], -1.0, script
+    for rnd in range(1, 5):
+        ok, err, facts, png = forma_eval(script, render=True)
+        if not ok:
+            log(f"round {rnd}: render eval failed: {err}")
+            break
+        score, defects, improvements, saw = critic(
+            prompt, style, script, facts, png)
+        scores.append(score)
+        log(f"round {rnd}: score={score} saw_image={saw} "
+            f"components={facts.get('components')} defects={defects}")
+        if score > best_score:
+            best_score, best_script = score, script
+        if score >= 9 or rnd == 4:
+            break
+        text = kimi([
+            {"role": "system", "content": system},
+            {"role": "user", "content":
+             f"Object: {prompt}" + (f" (style: {style})" if style else "")
+             + f"\n\nCurrent script (scored {score}/10):\n{script}\n\n"
+             f"Defects found by visual review:\n"
+             + "\n".join(f"- {d}" for d in defects)
+             + "\nImprovements requested:\n"
+             + "\n".join(f"- {i}" for i in improvements)
+             + f"\nGeometry facts: {json.dumps(facts)}"
+             "\n\nReturn the full improved script only. Fix every defect, "
+             "keep what already works, add missing defining details."},
+        ], f"improve-{rnd}")
+        improved = ensure_valid(extract_script(text), spec, f"round{rnd}")
+        if not improved:
+            log(f"round {rnd}: improved script invalid, keeping previous")
+            break
+        script = improved
+
     registry_path = ROOT / "models" / "registry.json"
-    registry = json.loads(registry_path.read_text()) if registry_path.exists() else []
-    base = slugify(eng, f"model-{len(registry) + 1}")
-    slug, n = base, 2
-    while any(m["slug"] == slug for m in registry):
-        slug = f"{base}-{n}"
+    registry = json.loads(registry_path.read_text()) \
+        if registry_path.exists() else []
+    nums = [int(m.group(1)) for m in
+            (re.match(r"model-(\d+)$", e["slug"]) for e in registry) if m]
+    n = max(nums, default=0) + 1
+    slug = f"model-{n}"
+    while any(e["slug"] == slug for e in registry):
         n += 1
-    (ROOT / "models" / f"{slug}.glb").write_bytes(glb)
-    ext = "png" if image[:4] == b"\x89PNG" else "jpg"
-    (ROOT / "models" / f"{slug}.{ext}").write_bytes(image)
+        slug = f"model-{n}"
     entry = {
         "slug": slug,
         "title": prompt[:60],
         "prompt": prompt,
         "style": style,
-        "type": "glb",
-        "file": f"models/{slug}.glb",
-        "image": f"models/{slug}.{ext}",
-        "trellis_prompt": eng,
+        "type": "forma",
+        "script": best_script,
+        "reviews": scores,
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     (ROOT / "models" / f"{slug}.json").write_text(
         json.dumps(entry, ensure_ascii=False, indent=2) + "\n")
     registry.insert(0, entry)
-    registry_path.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n")
-    log(f"total {time.time() - t0:.1f}s")
+    registry_path.write_text(
+        json.dumps(registry, ensure_ascii=False, indent=2) + "\n")
+    log(f"done slug={slug} scores={scores} best={best_score} "
+        f"total={time.time() - t0:.1f}s")
     print(slug)
     return 0
 

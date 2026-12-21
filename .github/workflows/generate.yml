@@ -5,6 +5,7 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: write
 concurrency:
   group: chat3d-generate
   cancel-in-progress: false
@@ -36,6 +37,10 @@ jobs:
           git add models/
           git commit -m "Add model ${{ steps.gen.outputs.slug }}"
           git push
+      - name: Deploy Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main
       - name: Comment and close issue
         env:
           GH_TOKEN: ${{ github.token }}

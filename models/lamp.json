@@ -1,0 +1,8 @@
+{
+  "slug": "lamp",
+  "title": "מנורת שולחן",
+  "prompt": "מנורת שולחן עם אהיל חרוטי",
+  "style": "מינימליסטי",
+  "script": "base = cyl(0.14,0.03) | move(0,0,0.015)\nstem = cyl(0.015,0.45) | move(0,0,0.255)\nshade = cone(0.16,0.09,0.2) | move(0,0,0.58)\nlamp = base | add(stem) | add(shade)",
+  "created_at": "2026-12-21T00:00:00Z"
+}

@@ -27,7 +27,8 @@ CHAT_API = "https://integrate.api.nvidia.com/v1/chat/completions"
 CHAT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 GENAI = "https://ai.api.nvidia.com/v1/genai"
 TRELLIS_API = f"{GENAI}/microsoft/trellis"
-FLUX_MODELS = ["black-forest-labs/flux.1-dev", "black-forest-labs/flux.1-schnell"]
+# flux.1-dev/schnell hosted endpoints reached end-of-life 2026-12-06 (410).
+FLUX_MODELS = ["black-forest-labs/flux.2-klein-4b", "qwen/qwen-image"]
 NVCF_STATUS = "https://api.nvcf.nvidia.com/v2/nvcf/pexec/status"
 
 
@@ -165,10 +166,13 @@ def flux_image(prompt):
     log(f"flux prompt: {image_prompt}")
     last = None
     for model in FLUX_MODELS:
-        body = {"prompt": image_prompt, "mode": "base",
-                "cfg_scale": 3.5 if "dev" in model else 0,
-                "width": 1024, "height": 1024, "seed": 0,
-                "steps": 30 if "dev" in model else 4}
+        if "klein" in model:
+            # klein rejects steps>4, cfg>1 and a mode field.
+            body = {"prompt": image_prompt, "cfg_scale": 1,
+                    "width": 1024, "height": 1024, "seed": 0, "steps": 4}
+        else:
+            body = {"prompt": image_prompt, "mode": "base", "cfg_scale": 3.5,
+                    "width": 1024, "height": 1024, "seed": 0, "steps": 30}
         for attempt in (1, 2):
             try:
                 data = nvcf_call(f"FLUX[{model}]", f"{GENAI}/{model}", body)
@@ -179,7 +183,7 @@ def flux_image(prompt):
                 raise RuntimeError("FLUX returned no usable image")
             except urllib.error.HTTPError as e:
                 last = e
-                if e.code in (400, 404, 422):
+                if e.code in (400, 404, 410, 422):
                     break  # wrong model/body shape; try next variant
                 log(f"FLUX attempt {attempt} failed: {e}")
                 time.sleep(10)

@@ -16,12 +16,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install Forma
-        run: npm install --no-save forma-3d@0.4.6
-      - name: Generate and validate model
+      - name: Generate model with TRELLIS
         id: gen
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}

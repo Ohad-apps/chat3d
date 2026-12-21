@@ -73,13 +73,14 @@ def log(*a):
 
 
 def kimi(messages, label):
-    """One Kimi chat call (non-streaming), retry once on 429/5xx."""
+    """One Kimi chat call, streamed (non-streaming hangs: no headers
+    for 300s+ on this endpoint). Retry once on 429/5xx/timeout."""
     payload = {
         "model": MODEL,
         "messages": messages,
         "max_tokens": 16384,
         "seed": 0,
-        "stream": False,
+        "stream": True,
         "reasoning_effort": "low",
     }
     last = None
@@ -88,20 +89,38 @@ def kimi(messages, label):
             CHAT_API, data=json.dumps(payload).encode(), method="POST",
             headers={"Authorization": f"Bearer {KEY}",
                      "Content-Type": "application/json",
-                     "Accept": "application/json"})
+                     "Accept": "text/event-stream"})
         t0 = time.time()
         try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
-                data = json.loads(resp.read())
-            usage = data.get("usage") or {}
+            chunks, usage = [], {}
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                for raw in resp:
+                    if time.time() - t0 > 420:
+                        raise TimeoutError("kimi stream exceeded 420s")
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data)
+                    except Exception:
+                        continue
+                    if event.get("usage"):
+                        usage = event["usage"]
+                    for choice in event.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        if delta.get("content"):
+                            chunks.append(delta["content"])
+            text = "".join(chunks)
             log(f"kimi[{label}] ok in {time.time() - t0:.1f}s "
-                f"tokens prompt={usage.get('prompt_tokens')} "
+                f"chars={len(text)} tokens "
+                f"prompt={usage.get('prompt_tokens')} "
                 f"completion={usage.get('completion_tokens')}")
-            content = data["choices"][0]["message"]["content"]
-            if isinstance(content, list):
-                content = "".join(p.get("text", "") for p in content
-                                  if isinstance(p, dict))
-            return content
+            if not text.strip():
+                raise RuntimeError("kimi returned empty content")
+            return text
         except urllib.error.HTTPError as e:
             body = e.read()[:400]
             log(f"kimi[{label}] HTTP {e.code}: {body!r}")
@@ -110,7 +129,7 @@ def kimi(messages, label):
                 raise
             time.sleep(15)
         except Exception as e:
-            log(f"kimi[{label}] failed: {e}")
+            log(f"kimi[{label}] failed after {time.time() - t0:.0f}s: {e}")
             last = e
             if attempt == 2:
                 raise

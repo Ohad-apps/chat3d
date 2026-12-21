@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   generate:
-    if: startsWith(github.event.issue.title, '[chat3d]')
+    if: startsWith(github.event.issue.title, '[chat3d]') && github.event.issue.user.login == 'ohadiyy'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

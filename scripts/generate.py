@@ -11,6 +11,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,8 +80,17 @@ def ask(messages, timeout=120):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read())
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read())
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (502, 503, 504) and attempt < 2:
+                print(f"NVIDIA {e.code}, retry {attempt + 1}", file=sys.stderr)
+                time.sleep(10 * (attempt + 1))
+                continue
+            raise
     text = data["choices"][0]["message"]["content"].strip()
     text = re.sub(r"^```[a-z]*\n|```$", "", text).strip()
     return text

@@ -46,6 +46,10 @@ Hard rules:
 - `+` is arithmetic only, never union. Union is `| add(part)` or
   `| add(part, at=[(x,y,z), ...])` for repeated copies.
 - move/rot/scale take positional arguments only: move(x,y,z), never move(z=1).
+- IMPORTANT: at=(x,y,z) and move(x,y,z) position the part's CENTER.
+  A cyl(r,h,at=[0,0,2.6]) spans z 2.6-h/2 .. 2.6+h/2. To stack part B on
+  part A: B_center_z = A_center_z + A_height/2 + B_height/2 - overlap(0.05).
+  Write the arithmetic in your head for every stacked part.
 - EVERY part must physically touch or overlap the part below/beside it.
   Compute z positions so pieces stack with overlap, never float with a gap.
   A roof sits ON the walls, a lamp head ON the stem, windows embedded IN
@@ -261,6 +265,7 @@ def improve(script, review, prompt, style):
 def review_loop(script, prompt, style):
     """3 rounds: render -> critique -> improve. Returns (script, scores)."""
     scores = []
+    best_script, best_score = script, -1
     for rnd in range(1, 4):
         png = render_png(script)
         if png is None:
@@ -277,6 +282,8 @@ def review_loop(script, prompt, style):
             scores.append(None)
             continue
         scores.append(review["score"])
+        if review["score"] > best_score:
+            best_script, best_score = script, review["score"]
         print(f"review {rnd}: score {review['score']}/10 "
               f"defects={review['defects']}", file=sys.stderr)
         if review["score"] >= 9:
@@ -307,6 +314,11 @@ def review_loop(script, prompt, style):
         else:
             print(f"review {rnd}: improved script invalid, keeping previous",
                   file=sys.stderr)
+    # Final candidate after last improve is unscored; prefer best scored
+    # unless the last improve came from a low score and geometry is connected.
+    if best_score >= 7:
+        print(f"keeping best-scored script ({best_score}/10)", file=sys.stderr)
+        return best_script, scores
     return script, scores
 
 

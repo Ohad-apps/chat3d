@@ -184,6 +184,62 @@ def critique(png_bytes, prompt, style):
     return None
 
 
+def geometry_facts(script):
+    """Per-part bbox/components from evalPipe, as compact text, or ''."""
+    check = ROOT / ".chat3d-facts.mjs"
+    check.write_text(
+        "import { evalPipe } from 'forma-3d';\n"
+        "import fs from 'fs';\n"
+        "const script = fs.readFileSync(process.argv[2], 'utf8');\n"
+        "const obs = await evalPipe(script);\n"
+        "const out = {};\n"
+        "for (const [k, v] of Object.entries(obs.parts || {})) "
+        "out[k] = {components: v.components, bbox_min: v.bbox_min, "
+        "bbox_max: v.bbox_max, volume: v.volume};\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    tmp = ROOT / ".chat3d-model.fpipe"
+    tmp.write_text(script)
+    try:
+        proc = subprocess.run(["node", str(check), str(tmp)],
+                              capture_output=True, text=True, timeout=60, cwd=ROOT)
+        return proc.stdout.strip()[-3000:] if proc.returncode == 0 else ""
+    except Exception:
+        return ""
+    finally:
+        check.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+
+
+def critique_text(script, prompt, style):
+    """Fallback critic when VL image screening is down: script + geometry
+    facts (components>1 means disconnected/floating pieces)."""
+    facts = geometry_facts(script)
+    text = (
+        f'The user asked for a 3D model of: "{prompt}"'
+        + (f', style: "{style}"' if style else "")
+        + ".\n\nForma-Pipe script:\n" + script
+        + "\n\nGeometry facts per part (components>1 in the final part = "
+          "disconnected/floating pieces; compare bbox z ranges to find gaps "
+          "between stacked parts):\n" + facts
+        + "\n\nJudge strictly: does this read as the object? Floating or "
+          "disconnected parts? Proportions? Defining features present? "
+          "Colors used? "
+          'Reply ONLY JSON: {"score": <1-10>, "defects": ["..."], '
+          '"improvements": ["concrete Forma-Pipe-level fixes"]}'
+    )
+    try:
+        raw = ask([{"role": "user", "content": text}], timeout=120)
+        m = re.search(r"\{.*\}", raw, re.S)
+        data = json.loads(m.group(0)) if m else {}
+        return {"score": float(data.get("score", 0)),
+                "defects": data.get("defects", []),
+                "improvements": data.get("improvements", [])}
+    except Exception as e:
+        print(f"text critic failed: {e}", file=sys.stderr)
+        return None
+
+
 def improve(script, review, prompt, style):
     defects = "\n".join(f"- {d}" for d in review["defects"]) or "- (none listed)"
     fixes = "\n".join(f"- {d}" for d in review["improvements"]) or "- (none listed)"
@@ -212,7 +268,11 @@ def review_loop(script, prompt, style):
             break
         review = critique(png, prompt, style)
         if review is None:
-            print(f"review {rnd}: critic unavailable (503?), skipping round",
+            print(f"review {rnd}: VL critic unavailable, text critic fallback",
+                  file=sys.stderr)
+            review = critique_text(script, prompt, style)
+        if review is None:
+            print(f"review {rnd}: no critic available, skipping round",
                   file=sys.stderr)
             scores.append(None)
             continue

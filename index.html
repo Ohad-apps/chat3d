@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>chat3d — גלריית תלת־ממד</title>
+<style>
+:root{--bg:#0e0f12;--panel:#17191f;--line:#262a33;--text:#f2f3f5;--muted:#9aa3b2;--accent:#ff5c39}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;padding:18px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+h1{margin:0;font-size:22px;letter-spacing:.5px}h1 span{color:var(--accent)}
+.sub{color:var(--muted);font-size:13px;margin-top:2px}
+button{font:inherit;cursor:pointer;border:0;border-radius:10px}
+#addBtn{background:var(--accent);color:#fff;font-weight:700;padding:10px 18px;font-size:16px}
+main{padding:20px;max-width:1100px;margin:0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;text-align:right;color:var(--text);padding:0;width:100%}
+.card .thumb{height:180px;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 65%,#23262f,#121318)}
+.card .thumb img{max-width:100%;max-height:100%}
+.card .meta{padding:12px 14px}.card .title{font-weight:700}.card .prompt{color:var(--muted);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.empty{color:var(--muted);text-align:center;padding:60px 20px}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:16px;max-width:min(520px,92vw);width:100%;padding:22px}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+dialog h2{margin:0 0 6px}dialog p{color:var(--muted);font-size:14px;line-height:1.5}
+textarea{width:100%;min-height:84px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;font:inherit;resize:vertical}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.chip{background:var(--bg);border:1px solid var(--line);color:var(--muted);padding:7px 13px;border-radius:999px}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+.row{display:flex;gap:10px;justify-content:flex-start;margin-top:16px}
+.primary{background:var(--accent);color:#fff;font-weight:700;padding:11px 20px}
+.ghost{background:transparent;border:1px solid var(--line);color:var(--muted);padding:11px 18px}
+#viewer{display:none}
+#stage{height:min(62vh,560px);background:radial-gradient(circle at 50% 70%,#23262f,#0e0f12);border:1px solid var(--line);border-radius:16px;overflow:hidden;touch-action:none}
+#stage canvas{display:block}
+.vmeta{margin:16px 0}.vmeta .prompt{color:var(--muted)}
+.dl{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.dl button{background:var(--panel);border:1px solid var(--line);color:var(--text);padding:10px 16px;font-weight:600}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;overflow:auto;direction:ltr;text-align:left;font-size:12.5px;color:#c8d0dd}
+footer{color:var(--muted);font-size:12px;text-align:center;padding:26px}
+a{color:var(--accent)}
+</style>
+<script type="importmap">
+{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+"forma-3d":"https://cdn.jsdelivr.net/npm/forma-3d@0.4.6/lib/edge.mjs"
+}}
+</script>
+</head>
+<body>
+<header>
+  <div><h1>chat<span>3d</span></h1><div class="sub">מתארים חפץ · נומטרון כותב Forma-Pipe · המודל נוצר בדפדפן</div></div>
+  <button id="addBtn">+ מודל חדש</button>
+</header>
+<main>
+  <section id="gallery"><div class="grid" id="grid"></div><div class="empty" id="empty" hidden>הגלריה ריקה. לחצו + וצרו את המודל הראשון.</div></section>
+  <section id="viewer">
+    <button class="ghost" id="backBtn">→ חזרה לגלריה</button>
+    <div class="vmeta"><h2 id="vTitle" style="margin:10px 0 2px"></h2><div class="prompt" id="vPrompt"></div></div>
+    <div id="stage"></div>
+    <div class="dl">
+      <button data-fmt="glb">הורדת GLB</button>
+      <button data-fmt="obj">הורדת OBJ</button>
+      <button data-fmt="stl">הורדת STL</button>
+    </div>
+    <details><summary style="cursor:pointer;color:var(--muted)">קוד Forma-Pipe</summary><pre id="vScript"></pre></details>
+  </section>
+</main>
+<footer>נבנה עם <a href="https://github.com/wrong-nebula/forma">Forma</a> ו־three.js · היצירה רצה ב־GitHub Actions עם סיקרט של הארגון</footer>
+
+<dialog id="createDlg">
+  <h2>מודל חדש</h2>
+  <p>תארו את החפץ ובחרו סגנון. הלחיצה תפתח issue מוכן בגיטהב — שלחו אותו, והיצירה תרוץ אוטומטית (~דקה) והמודל יופיע בגלריה.</p>
+  <textarea id="desc" placeholder="למשל: כיסא נדנדה מעץ עם משענת מעוגלת"></textarea>
+  <div class="chips" id="chips"></div>
+  <div class="row">
+    <button class="primary" id="goBtn">צור מודל</button>
+    <button class="ghost" id="cancelBtn">ביטול</button>
+  </div>
+</dialog>
+
+<script type="module">
+const REPO = "Ohad-apps/chat3d";
+const WASM_URL = "https://cdn.jsdelivr.net/npm/forma-3d@0.4.6/wasm/forma.wasm";
+const STYLES = ["מינימליסטי","מכני","אדריכלי","low-poly","רהיט","כלי רכב","צעצוע"];
+let style = STYLES[0], models = [], current = null, engine = null;
+
+const $ = s => document.querySelector(s);
+const chipsEl = $("#chips");
+STYLES.forEach(s => {
+  const b = document.createElement("button");
+  b.className = "chip" + (s === style ? " on" : ""); b.textContent = s;
+  b.onclick = () => { style = s; [...chipsEl.children].forEach(c => c.classList.toggle("on", c.textContent === s)); };
+  chipsEl.appendChild(b);
+});
+$("#addBtn").onclick = () => $("#createDlg").showModal();
+$("#cancelBtn").onclick = () => $("#createDlg").close();
+$("#goBtn").onclick = () => {
+  const desc = $("#desc").value.trim();
+  if (!desc) { $("#desc").focus(); return; }
+  const title = `[chat3d] ${desc}`;
+  const body = `prompt: ${desc}\nstyle: ${style}\n\n<!-- chat3d: submitting this issue starts generation. -->`;
+  window.open(`https://github.com/${REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`, "_blank");
+  $("#createDlg").close();
+};
+$("#backBtn").onclick = () => { location.hash = ""; };
+
+async function getEngine() {
+  if (!engine) {
+    const { loadForma } = await import("forma-3d");
+    engine = await loadForma(WASM_URL);
+  }
+  return engine;
+}
+async function exportBytes(script, fmt) {
+  const eng = await getEngine();
+  const session = eng.createSession();
+  try { session.eval(script); return session.exportBytes(fmt); }
+  finally { session.free(); }
+}
+async function thumb(script) {
+  const eng = await getEngine();
+  const session = eng.createSession();
+  try {
+    session.eval(script);
+    const png = session.exportViewPngBytes({ view: "iso", size: 480 });
+    return URL.createObjectURL(new Blob([png], { type: "image/png" }));
+  } finally { session.free(); }
+}
+
+async function loadGallery() {
+  const res = await fetch("models/registry.json", { cache: "no-cache" });
+  models = res.ok ? await res.json() : [];
+  const grid = $("#grid"); grid.innerHTML = "";
+  $("#empty").hidden = models.length > 0;
+  for (const m of models) {
+    const card = document.createElement("button");
+    card.className = "card";
+    card.innerHTML = `<div class="thumb"><span style="color:var(--muted)">טוען…</span></div>
+      <div class="meta"><div class="title"></div><div class="prompt"></div></div>`;
+    card.querySelector(".title").textContent = m.title;
+    card.querySelector(".prompt").textContent = m.prompt;
+    card.onclick = () => { location.hash = m.slug; };
+    grid.appendChild(card);
+    thumb(m.script).then(url => {
+      const img = document.createElement("img"); img.src = url; img.alt = m.title;
+      card.querySelector(".thumb").replaceChildren(img);
+    }).catch(() => { card.querySelector(".thumb").textContent = "🧊"; });
+  }
+}
+
+let renderer, scene, camera, controls, raf;
+async function openModel(m) {
+  current = m;
+  $("#gallery").style.display = "none"; $("#viewer").style.display = "block";
+  $("#vTitle").textContent = m.title;
+  $("#vPrompt").textContent = m.prompt + (m.style ? ` · ${m.style}` : "");
+  $("#vScript").textContent = m.script;
+  const THREE = await import("three");
+  const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+  const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+  const stage = $("#stage"); stage.innerHTML = "";
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(stage.clientWidth, stage.clientHeight);
+  stage.appendChild(renderer.domElement);
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(40, stage.clientWidth / stage.clientHeight, 0.01, 100);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x334, 1.1));
+  const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(3, 5, 4); scene.add(key);
+  const rim = new THREE.DirectionalLight(0xff8a66, 0.9); rim.position.set(-4, 2, -3); scene.add(rim);
+  const glb = await exportBytes(m.script, "glb");
+  const gltf = await new GLTFLoader().parseAsync(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength), "");
+  const obj = gltf.scene;
+  obj.traverse(o => { if (o.isMesh && (!o.material || o.material.color?.getHex() === 0xffffff))
+    o.material = new THREE.MeshStandardMaterial({ color: 0xd8dde6, roughness: 0.45, metalness: 0.1 }); });
+  const box = new THREE.Box3().setFromObject(obj);
+  const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const r = Math.max(size.x, size.y, size.z) || 1;
+  obj.position.sub(center);
+  const pivot = new THREE.Group(); pivot.add(obj); scene.add(pivot);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(r * 0.9, 48),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = -size.y / 2 - r * 0.12; scene.add(ground);
+  camera.position.set(r * 1.6, r * 0.9, r * 1.9);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true; controls.autoRotate = true; controls.autoRotateSpeed = 1.4;
+  controls.minDistance = r * 0.6; controls.maxDistance = r * 6;
+  const t0 = performance.now();
+  const tick = now => {
+    pivot.position.y = Math.sin((now - t0) / 900) * r * 0.03;
+    controls.update(); renderer.render(scene, camera);
+    raf = requestAnimationFrame(tick);
+  };
+  cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
+}
+function closeViewer() {
+  cancelAnimationFrame(raf);
+  $("#viewer").style.display = "none"; $("#gallery").style.display = "block";
+  if (renderer) { renderer.dispose(); renderer = null; }
+}
+document.querySelectorAll(".dl button").forEach(b => b.onclick = async () => {
+  if (!current) return;
+  b.disabled = true;
+  try {
+    const bytes = await exportBytes(current.script, b.dataset.fmt);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([bytes]));
+    a.download = `${current.slug}.${b.dataset.fmt}`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } finally { b.disabled = false; }
+});
+
+async function route() {
+  const slug = location.hash.replace("#", "");
+  const m = models.find(x => x.slug === slug);
+  if (m) openModel(m); else closeViewer();
+}
+addEventListener("hashchange", route);
+await loadGallery();
+route();
+</script>
+</body>
+</html>

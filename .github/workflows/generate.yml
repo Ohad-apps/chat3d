@@ -13,10 +13,17 @@ jobs:
   generate:
     if: startsWith(github.event.issue.title, '[chat3d]') && github.event.issue.user.login == 'ohadiyy'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Generate model with TRELLIS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install forma-3d and Pillow
+        run: |
+          npm install --no-save forma-3d@0.4.6
+          pip install --quiet pillow
+      - name: Generate model with Kimi
         id: gen
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
